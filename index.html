@@ -328,7 +328,7 @@ body:has(dialog[open]) .back *,body:has(dialog[open]) .front *{animation-play-st
 @media(prefers-reduced-motion:reduce){.crown,#confetti{display:none}.festival-snow i{top:var(--y);opacity:var(--alpha)}}
 
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.snow i{top:var(--y)}}
-#receipt{width:min(88vw,380px);padding:30px 24px;border:0;border-top:5px solid var(--red);background:var(--paper);color:var(--ink);box-shadow:0 18px 70px #06191266}#receipt::backdrop{background:#092720c9}#receipt h2{font:500 24px var(--song);margin:0 0 20px;letter-spacing:.12em}#receipt input{display:block;width:100%;border:1px solid #b8aa87;background:#fffcf4;border-radius:4px;min-height:48px;padding:8px 12px;font:16px var(--song);margin-top:8px}#receipt button{width:100%;min-height:46px;font:15px var(--song)}#receive{background:var(--ink);color:var(--paper);border-radius:5px}#hint{font-size:13px;line-height:1.65;color:var(--red);margin:12px 0;min-height:22px}#connection{min-height:38px;padding:0 3px}
+#receipt{width:min(88vw,380px);padding:30px 24px;border:0;border-top:5px solid var(--red);background:var(--paper);color:var(--ink);box-shadow:0 18px 70px #06191266}#receipt::backdrop{background:#092720c9}#receipt h2{font:500 24px var(--song);margin:0 0 20px;letter-spacing:.12em}#receipt input{display:block;width:100%;border:1px solid #b8aa87;background:#fffcf4;border-radius:4px;min-height:48px;padding:8px 12px;font:16px var(--song);margin-top:8px}#receipt button{width:100%;min-height:46px;font:15px var(--song)}#receive{background:var(--ink);color:var(--paper);border-radius:5px}#hint{font-size:13px;line-height:1.65;color:var(--red);margin:12px 0;min-height:22px}#connection{min-height:28px;padding:0 3px;font:12px var(--song);letter-spacing:.05em;cursor:pointer}#connection.online:before{content:'● ';color:#27614b}
 </style>
 </head>
 <body class="sealed">
@@ -398,7 +398,7 @@ body:has(dialog[open]) .back *,body:has(dialog[open]) .front *{animation-play-st
 <main id="experience" hidden>
  <section class="face front" id="recto" aria-labelledby="posterTitle">
   <article class="sheet">
-   <header class="mast"><span class="cap"><svg fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><use href="#mail"/></svg>冬日邮局</span><button type="button" id="connection">输入口令</button></header>
+   <header class="mast"><span class="cap"><svg fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><use href="#mail"/></svg>冬日邮局</span><button type="button" id="connection" aria-label="收信状态，点击退出">未连接</button></header>
    <div class="lede"><h1 id="posterTitle" tabindex="-1">把此刻<i>，</i><span>寄给你<i>。</i></span></h1>
     <svg class="postmark" viewBox="0 0 110 110" aria-hidden="true"><g fill="none" stroke="currentColor"><circle cx="55" cy="55" r="52" stroke-width="2"/><circle cx="55" cy="55" r="47" stroke-dasharray="2 3"/><path d="M9 42h92M9 68h92" stroke-width="1.7"/></g><g fill="currentColor" text-anchor="middle" font-weight="bold"><text x="55" y="62" font-size="21" font-family="Georgia,serif" letter-spacing="2">12.25</text><text x="55" y="35" font-size="12" letter-spacing="2">圣诞专递</text><text x="55" y="84" font-size="10" letter-spacing="1">BY AIR</text></g></svg>
     <span class="handwriting" lang="en">For you</span>
@@ -617,9 +617,8 @@ async function readEntry(day){
  area.setAttribute('aria-label',`12 月 ${day} 日日记`);
  area.setAttribute('aria-busy','true');
  try{
-  const response=await phone('/api/journal/'+day,request.signal);
-  if(!response.ok)throw Error();
-  const {text}=await response.json();
+  const text=relayJournal[String(day)];
+  if(typeof text!=='string'||!text){if(!request.signal.aborted)area.textContent='这页还没有寄到。';return}
   if(request.signal.aborted||typeof text!=='string'||!text)return;
   const lines=text.split('\n'),fragment=document.createDocumentFragment();
   lines.forEach((line,i)=>{
@@ -835,71 +834,123 @@ function showLink(active){
  $('connection').classList.toggle('online',active);
 }
 // Public Pages client: credentials live only in this page's memory.
-let route=null, pass='', active=false, timer=0, loading=false, nextLookup=0, mapStarted=false;
+// Transport: MQTT over WSS to the public EMQX broker. Topic = SHA-256(pass),
+// payload = AES-256-GCM ciphertext; nothing readable ever leaves the page.
+const relayBroker='wss://broker.emqx.io:8084/mqtt';
+let active=false,relayPass='',relayTopic='',relaySocket=null,relayPing=0,relayReconnect=0,relayWait=0,relayGotData=false;
+let relayJournal={};
+
+async function topicFor(pass){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('winter-topic-v1:'+pass));return 'winter/'+[...new Uint8Array(d).slice(0,16)].map(b=>b.toString(16).padStart(2,'0')).join('')}
+
 function clearPrivate(){
- pass='';route=null;entryRequest?.abort();$('journalEntry').replaceChildren();
- if(journal.open)journal.close();
+ relayPass='';relayTopic='';relayJournal={};relayGotData=false;
+ if(relaySocket){try{relaySocket.close()}catch{};relaySocket=null}
+ clearInterval(relayPing);relayPing=0;clearTimeout(relayReconnect);relayReconnect=0;clearTimeout(relayWait);relayWait=0;
+ entryRequest?.abort();$('journalEntry').replaceChildren();if(journal.open)journal.close();
  position=null;if(layer)layer.off();if(map)map.remove();map=marker=circle=layer=null;userMoved=false;
  $('mapAttribution').hidden=true;$('liveMap').style.visibility='hidden';$('locationValue').textContent='—';
  $('mapStatus').textContent='等待收信';$('mapMeta').textContent=$('serverValue').textContent='';
  $('batteryValue').textContent='—';showHeart(null);mapMessage('输入收信口令，查看此刻的位置');
- $('connection').textContent='输入口令';$('connection').classList.remove('online');
+ $('connection').textContent='未连接';$('connection').classList.remove('online');
 }
-function askForPass(){
- if(pass||$('receipt').open)return;
- $('invitePass').value='';$('receipt').showModal();
+function askForPass(){if(relayPass||$('receipt').open)return;$('invitePass').value='';$('receipt').showModal()}
+
+function mqttEncode(str){const b=new TextEncoder().encode(str);return Uint8Array.from([b.length>>8,b.length&255,...b])}
+function mqttRemLen(n){const out=[];do{let d=n%128;n=Math.floor(n/128);if(n>0)d|=128;out.push(d)}while(n>0);return out}
+function mqttPacket(type,flags,body){return Uint8Array.from([(type<<4)|flags,...mqttRemLen(body.length),...body])}
+function mqttConnect(clientId){return mqttPacket(1,0,[0,4,0x4d,0x51,0x54,0x54,4,0x02,0,30,...mqttEncode(clientId)])}
+function mqttSubscribe(id,topic){return mqttPacket(8,2,[id>>8,id&255,...mqttEncode(topic),0])}
+function b64ToBytes(s){const t=s.replace(/-/g,'+').replace(/_/g,'/');return Uint8Array.from(atob(t),c=>c.charCodeAt(0))}
+async function decodeState(envelope,pass){
+ if(!envelope||envelope.v!==1||envelope.alg!=='A256GCM'||envelope.kdf!=='PBKDF2-SHA256'||envelope.iter!==210000)throw Error('envelope');
+ const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),'PBKDF2',false,['deriveKey']);
+ const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64ToBytes(envelope.salt),iterations:envelope.iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
+ const data=b64ToBytes(envelope.data),tag=b64ToBytes(envelope.tag),plain=new Uint8Array(data.length+tag.length);
+ plain.set(data);plain.set(tag,data.length);
+ const buffer=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64ToBytes(envelope.iv),tagLength:128},key,plain);
+ return JSON.parse(new TextDecoder().decode(buffer));
 }
-async function lookup(){
- const r=await fetch(new URL('route.json',location.href),{cache:'no-store',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(8000)});
- if(!r.ok)throw Error();
- const target=await r.json();
- if(!target.url||!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(target.url)||!Number.isSafeInteger(target.until)||Date.now()>=target.until)throw Error();
- return target;
+function handleEnvelope(json,keep){
+ decodeState(json,keep).then(data=>{
+  if(keep!==relayPass||!data||typeof data!=='object')return;
+  if(data.closed){clearPrivate();$('hint').textContent='来信已收好，晚些再来。';return}
+  relayGotData=true;
+  if(data.journal&&typeof data.journal==='object')relayJournal=data.journal;
+  if(journal.open)readEntry(activeJournal);
+  showTelemetry(data);
+  if(!map&&!mapReady)loadLeaflet();
+  if($('receipt').open)$('receipt').close();
+  $('hint').textContent='';
+  $('connection').textContent='在线 · 退出';$('connection').classList.add('online');
+ }).catch(()=>{});
 }
-function phone(path,signal){
- if(!route||!pass||Date.now()>=route.until)throw Error();
- return fetch(route.url+path,{headers:{'X-Winter-Pass':pass},credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal});
-}
-async function syncLive(){
- if(!active||!pass||loading||document.hidden)return;
- loading=true;
- const before=pass;
- try{
-  if(Date.now()>=nextLookup){
-   const latest=await lookup();
-   if(before!==pass)return;
-   if(route.url!==latest.url||route.until!==latest.until){clearPrivate();$('hint').textContent='来信已更新，请使用新口令。';return}
-   nextLookup=Date.now()+90000;
+function relayConnect(){
+ if(!relayPass||!relayTopic||!active)return;
+ let socket;
+ try{socket=new WebSocket(relayBroker,'mqtt')}catch{relayReconnect=setTimeout(relayConnect,3000);return}
+ relaySocket=socket;socket.binaryType='arraybuffer';
+ const clientId='winter-'+crypto.randomUUID().replace(/-/g,'').slice(0,12);
+ let buf=new Uint8Array(0);
+ socket.onopen=()=>{try{socket.send(mqttConnect(clientId))}catch{}};
+ socket.onmessage=event=>{
+  if(socket!==relaySocket)return;
+  const chunk=new Uint8Array(event.data),merged=new Uint8Array(buf.length+chunk.length);
+  merged.set(buf);merged.set(chunk,buf.length);buf=merged;
+  while(buf.length>=2){
+   let mult=1,len=0,pos=1,b;
+   do{if(pos>=buf.length)return;b=buf[pos++];len+=(b&127)*mult;mult*=128}while(b&128);
+   if(buf.length<pos+len)return;
+   const type=buf[0]>>4,body=buf.slice(pos,pos+len);buf=buf.slice(pos+len);
+   if(type===2&&body[1]===0){
+    socket.send(mqttSubscribe(1,relayTopic));
+    clearInterval(relayPing);
+    relayPing=setInterval(()=>{if(socket===relaySocket&&socket.readyState===1){try{socket.send(Uint8Array.from([0xc0,0x00]))}catch{}}},20000);
+   }else if(type===3){
+    const topicLen=(body[0]<<8)|body[1];
+    const topic=new TextDecoder().decode(body.slice(2,2+topicLen));
+    if(topic!==relayTopic)return;
+    const payload=new TextDecoder().decode(body.slice(2+topicLen));
+    let parsed;try{parsed=JSON.parse(payload)}catch{return}
+    handleEnvelope(parsed,relayPass);
+   }
   }
-  const r=await phone('/api/telemetry',AbortSignal.timeout(7500));
-  if(!r.ok)throw Error();const data=await r.json();if(pass!==before)return;
-  if(!mapStarted){mapStarted=true;loadLeaflet()}
-  showTelemetry(data);$('receipt').close();$('hint').textContent='';
-  $('connection').textContent='在线 · 退出';
- }catch{
-  if(pass===before){clearPrivate();$('hint').textContent='口令不对或对方暂时离线，请稍后重试。'}
- }finally{loading=false}
+ };
+ socket.onclose=()=>{
+  if(socket!==relaySocket)return;
+  relaySocket=null;clearInterval(relayPing);relayPing=0;
+  if(relayPass&&active)relayReconnect=setTimeout(relayConnect,3000);
+ };
+ socket.onerror=()=>{};
+}
+async function startRelay(pass){
+ clearPrivate();
+ relayPass=pass;active=true;
+ relayTopic=await topicFor(pass);
+ if(relayPass!==pass)return;
+ relayConnect();
+ clearTimeout(relayWait);
+ relayWait=setTimeout(()=>{
+  if(relayPass===pass&&!relayGotData&&$('receipt').open){
+   $('hint').textContent='口令不对或对方暂时离线，请稍后再试。';
+  }
+ },9000);
 }
 function connect(){
  active=true;clearPrivate();
- $('connection').onclick=()=>{if(pass)clearPrivate();else askForPass()};
- $('readDiary').onclick=()=>{if(!pass){askForPass();return}setJournalDay(22);journal.showModal()};
- $('receiptForm').onsubmit=async e=>{
-  e.preventDefault();if(loading||$('receive').disabled)return;
-  const input=$('invitePass');const candidate=input.value.trim();input.value='';
+ $('connection').onclick=()=>{if(relayPass)clearPrivate();else askForPass()};
+ $('readDiary').onclick=()=>{if(!relayPass){askForPass();return}setJournalDay(22);journal.showModal()};
+ $('receiptForm').onsubmit=async event=>{
+  event.preventDefault();if($('receive').disabled)return;
+  const input=$('invitePass'),candidate=input.value.trim();input.value='';
   if(!/^[A-Za-z0-9_-]{16}$/.test(candidate)){$('hint').textContent='请填写完整的 16 位收信口令。';return}
   $('receive').disabled=true;$('hint').textContent='正在收信…';
-  try{
-   const latest=await lookup();if(!$('receipt').open)return;
-   route=latest;pass=candidate;nextLookup=Date.now()+90000;
-   await syncLive();
-  }catch{clearPrivate();$('hint').textContent='此刻没有在线的来信，先看看圣诞树吧。'}
-  finally{$('receive').disabled=false}
+  await startRelay(candidate);
+  $('receive').disabled=false;
  };
  $('later').onclick=()=>{$('receipt').close();clearPrivate()};
- $('receipt').addEventListener('cancel',()=>clearPrivate());
- $('receipt').addEventListener('close',()=>{$('invitePass').value=''});
- timer=setInterval(syncLive,4000);document.addEventListener('visibilitychange',syncLive);
+ $('receipt').addEventListener('cancel',clearPrivate);
+ $('receipt').addEventListener('close',()=>$('invitePass').value='');
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&relayPass&&active&&!relaySocket)relayConnect()});
  window.addEventListener('pagehide',clearPrivate);
  setTimeout(askForPass,reduced.matches?0:2510);
 }
