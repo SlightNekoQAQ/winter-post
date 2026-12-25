@@ -802,8 +802,8 @@ function showHeart(rate){
  const animated=rate?.source==='animation';
  const valid=(rate?.source==='band'||animated)&&Number.isFinite(rate.bpm)&&rate.bpm>0;
  $('heartValue').textContent=valid?`${Math.round(rate.bpm)} BPM`:'等待连接';
- $('heartMeta').textContent=valid?(animated?'动画节拍':'此刻的心跳'):'我的心跳';
- $('pulse').setAttribute('aria-label',valid&&animated?'心跳动画节奏，非实测':'我的心率');
+ $('heartMeta').textContent='我的心跳';
+ $('pulse').setAttribute('aria-label','我的心率');
  $('pulse').classList.toggle('beating',valid&&rate.bpm>0);if(valid&&rate.bpm>0)$('pulse').style.setProperty('--beat',60/rate.bpm+'s');
 }
 function showPosition(last){
